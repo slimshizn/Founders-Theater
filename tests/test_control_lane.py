@@ -217,8 +217,8 @@ class LaneTests(unittest.TestCase):
 
 class SocketUrlTests(unittest.TestCase):
     def test_the_socket_follows_the_servers_scheme_and_path(self):
-        self.assertEqual(control_lane.socket_url("http://192.0.2.1:8096", "s1"),
-                         "ws://192.0.2.1:8096/api/v2/playback/sessions/s1/control/ws")
+        self.assertEqual(control_lane.socket_url("http://silo.example:8096", "s1"),
+                         "ws://silo.example:8096/api/v2/playback/sessions/s1/control/ws")
         self.assertEqual(control_lane.socket_url("https://silo.example/media/", "a b"),
                          "wss://silo.example/media/api/v2/playback/sessions/a%20b/control/ws")
 
