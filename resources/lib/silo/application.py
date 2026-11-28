@@ -16,7 +16,7 @@ from .auth import AuthController, DeviceAuthCancelled, DeviceAuthExpired, NATIVE
 from .media import (available_versions, default_version, format_time, is_multipart, matching_version,
                     resume_position, version_label, version_name)
 from .playback import PlaybackController
-from . import present, svc_browse, track_prefs
+from . import control_lane, present, svc_browse, track_prefs
 from .present import avatar_image, video_items
 from .settings import read_options
 from .storage import SessionStore, StorageError
@@ -877,6 +877,8 @@ class Application:
             selected_item, selected_version, choice)
         controller.remember_audio = lambda choice: self.remember_audio_language(selected_item, selected_version, choice)
         controller.subtitle_ai_enabled = self.subtitle_ai_enabled
+        # The server admin's messages, pause, resume and stop while this plays.
+        controller.control_lane = control_lane.start
         party_args = {}
         if party is not None:
             controller.party_menu = party_menu

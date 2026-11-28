@@ -1,12 +1,13 @@
-"""A small WebSocket client (RFC 6455) for Silo's Watch Party room socket.
+"""A small WebSocket client (RFC 6455) for Silo's Watch Party room socket and the
+playback session's control socket.
 
 Kodi's Python has no WebSocket module, so this is one on ``socket`` and ``ssl``:
 text frames, fragments, ping and pong, close, and nothing else (no extensions).
 One thread reads with ``recv()``, which answers the server's pings as they come;
 ``send_text()`` and ``close()`` may be called from any thread.
 
-The upgrade carries no Origin, cookie or account headers: Silo's room socket takes
-its single-use ticket as a subprotocol, and native clients send no Origin.
+The upgrade carries no Origin, cookie or account headers: both sockets take a
+single-use ticket as a subprotocol, and native clients send no Origin.
 """
 
 import base64
@@ -92,7 +93,7 @@ def connect(url, subprotocols, timeout=10.0, sock=None, context=None, key=None, 
     if headers.get("sec-websocket-accept") != _accept(key):
         raise HandshakeError("The server's upgrade answer does not match this request.")
     if subprotocols and headers.get("sec-websocket-protocol") != subprotocols[0]:
-        raise HandshakeError("The server did not accept the room protocol.")
+        raise HandshakeError("The server did not accept the socket's protocol.")
     sock.settimeout(read_timeout)
     return WebSocket(sock, rest)
 

@@ -859,6 +859,9 @@ class PlaybackController:
         # Set by the Watch Party screens: the menu Back opens during a party, returning
         # "leave" to stop watching or anything else to go back to the video.
         self.party_menu = None
+        # Set by the application: opens the playback session's control socket
+        # (control_lane.start), which brings the server admin's messages and commands.
+        self.control_lane = None
 
     def _extras(self, player, item, plan, options, file_id, log_event, seek=None, ai_enabled=None):
         """Overlays for this playback, or None where Kodi cannot draw them."""
@@ -1075,6 +1078,7 @@ class PlaybackController:
         player, monitor = Player(), xbmc.Monitor()
         opened, stop_requested = False, False
         reporter, guard, latest_sample, extras = None, None, None, None
+        lane = None
         stage, last_notice = "planning", 0
         used_adaptive = False
         pending_reanchor = []
@@ -1480,6 +1484,56 @@ class PlaybackController:
 
             threading.Thread(target=run, name="silo-party-menu", daemon=True).start()
 
+        def open_lane():
+            """The session's control socket, or None; it never holds up or ends playback."""
+            factory = self.control_lane
+            if not callable(factory):
+                return None
+            clone = getattr(self.client, "reporting_client", None)
+            try:
+                return factory(clone(timeout=5.0) if clone is not None else self.client, session.session_id,
+                               session.installation_id, self.addon.getAddonInfo("version"),
+                               party=party is not None, log=log_event)
+            except Exception:
+                log_event("control_unavailable")
+                return None
+
+        def show_message(title, text):
+            """The admin's words over the video, for longer when there are more of them."""
+            seconds = min(20, 5 + max(0, len(text) - 60) // 20)
+            try:
+                xbmcgui.Dialog().notification(title or "Silo", text, time=seconds * 1000, sound=False)
+            except (AttributeError, RuntimeError):
+                log_event("notification_unavailable")
+
+        # The pause state last asked of Kodi and the player's state revision then: Kodi's
+        # pause() toggles, and its callback can arrive after the next command.
+        asked_pause = [None, None]
+
+        def follow_lane():
+            """Apply what the server's admin sent; True once that stopped playback."""
+            actions = lane.take()
+            for action in actions:
+                if action[0] == "message":
+                    log_event("admin_message")
+                    show_message(action[1], action[2])
+                elif action[0] == "stop":
+                    self.next_action = {"stop": "admin"}
+                    log_event("admin_stop", latest_sample[0] if latest_sample else None)
+                    stop_local()
+                    if action[1]:
+                        show_message("", action[1])
+                    return True
+            transport = [action[0] for action in actions if action[0] in ("pause", "unpause")]
+            if transport and not player.finished:
+                wanted = transport[-1] == "pause"
+                paused = asked_pause[0] if asked_pause[1] == player.state_revision else bool(player.paused)
+                if wanted != paused:
+                    log_event("admin_" + transport[-1])
+                    player.pause()
+                    asked_pause[:] = [wanted, player.state_revision]
+            return False
+
         recovery, previous = StallRecovery(), None
         requested_file = None
         try:
@@ -1517,6 +1571,8 @@ class PlaybackController:
                 if not player.paused:
                     player.pause()
                 log_event("party_attached")
+            if not player.finished:
+                lane = open_lane()
             extras_total, extras_total_at = None, 0.0
             revision = player.state_revision
             unavailable_since = None
@@ -1533,6 +1589,10 @@ class PlaybackController:
                 # Monitor dispatch can deliver stop/end; never query a player
                 # after that notification has arrived.
                 if player.finished:
+                    break
+                # Before the reporter's news: the server ends a session as soon as this
+                # player says it will stop, so an admin stop must win over "session ended".
+                if lane is not None and follow_lane():
                     break
                 if pending_sidecar is not None and pending_sidecar.done():
                     loader, pending_sidecar = pending_sidecar, None
@@ -1746,6 +1806,8 @@ class PlaybackController:
             if not already_finished:
                 xbmcgui.Dialog().ok("Silo — playback", "Kodi could not finish setting up this playback.")
         finally:
+            if lane is not None:
+                lane.close()
             if transition is not None:
                 transition.hide()
             if extras is not None:

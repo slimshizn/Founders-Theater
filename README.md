@@ -38,6 +38,7 @@
 - Play next goes straight into the next episode in the version closest to the one you were watching, without asking which file, and in the quality you picked. It asks only when the episode doesn't offer that quality.
 - A player menu on the remote's Menu key: info, stats, quality, speed, aspect, sleep timer, audio, subtitles (including online search, AI translation and sync) and chapters.
 - Lowers quality automatically when playback keeps buffering, and tests your connection speed.
+- Messages your server's admin sends to what you're watching show over the video, as does the server's notice before a restart. The admin can also pause, resume or stop it from the server's dashboard.
 - Theme music on title pages.
 
 **Watch Party** (where your Silo server offers it)

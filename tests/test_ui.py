@@ -195,6 +195,12 @@ class ApplicationFlowTests(unittest.TestCase):
             self.assertEqual(player.return_value.play.call_args.kwargs["start_position"], 0)
         self.app.client.item.assert_called_with("movie:1", file_id="file-a")
 
+    def test_playback_opens_the_control_socket_for_the_admins_messages(self):
+        self.app.client.item.return_value = movie_item()
+        with patch.object(application_module, "PlaybackController") as player:
+            self.app.play(movie_item(), resume=False)
+        self.assertIs(player.return_value.control_lane, application_module.control_lane.start)
+
     def test_multiple_files_prompt_can_select_an_alternate_opaque_id(self):
         item = movie_item(multiple=True)
         self.app.dialog.select.return_value = 1

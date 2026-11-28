@@ -746,14 +746,15 @@ class KodiHarness(unittest.TestCase):
 
         windows = getattr(self, "platform_windows", False)
         conditions = getattr(self, "conditions", set())
-        state.notices = []
+        state.notices, state.notice_headings = [], []
         xbmc = SimpleNamespace(Player=KodiPlayer, Monitor=Monitor, executebuiltin=lambda command: None,
                                log=lambda message, level: state.logs.append(message), LOGWARNING=2, LOGINFO=1,
                                getCondVisibility=lambda name: name in conditions or (
                                    windows and name == "System.Platform.Windows"))
         xbmcgui = SimpleNamespace(ListItem=ListItem, Dialog=lambda: SimpleNamespace(
             ok=lambda *args: state.dialogs.append(args),
-            notification=lambda heading, message, **kwargs: state.notices.append(message)))
+            notification=lambda heading, message, **kwargs: (state.notices.append(message),
+                                                             state.notice_headings.append(heading))))
         addon = SimpleNamespace(getSetting=lambda key: "", getAddonInfo=lambda key: "0.2.1")
         xbmcvfs = SimpleNamespace(translatePath=lambda path: state.profile_dir)
         with patch.dict(sys.modules, {"xbmc": xbmc, "xbmcgui": xbmcgui, "xbmcvfs": xbmcvfs}), \
@@ -854,6 +855,104 @@ class PartyControllerTests(KodiHarness):
         self.assertEqual(asked, ["menu"])
         self.assertEqual(state.controller.next_action, {"stop": "party", "reason": "left"})
         self.assertFalse(any("left_fullscreen_stop" in line for line in state.logs))
+
+
+class FakeLane:
+    """Stands in for control_lane.start: one scripted batch of the admin's actions per tick."""
+
+    def __init__(self, script):
+        self.script, self.opened, self.closed = list(script), [], False
+
+    def __call__(self, client, session_id, installation_id, version, party=False, log=None):
+        self.opened.append((session_id, installation_id, version, party))
+        return self
+
+    def take(self):
+        return self.script.pop(0) if self.script else []
+
+    def close(self):
+        self.closed = True
+
+
+class ControlLaneControllerTests(KodiHarness):
+    def lane(self, script):
+        lane = FakeLane(script)
+
+        def configure(controller, state):
+            controller.control_lane = lane
+
+        self.configure = configure
+        return lane
+
+    def ticks(self, count=12, events=None):
+        events = dict(events or {})
+        return [(1 + index * 0.25, events.get(index)) for index in range(count)] + [(4.0, "stop")]
+
+    def test_the_lane_opens_for_the_playing_session_and_closes_with_it(self):
+        lane = self.lane([])
+        client = FakeClient()
+        self.run_player(client, self.ticks())
+        self.assertEqual(lane.opened, [("session/opaque id", server_capabilities()["installation_id"], "0.2.1", False)])
+        self.assertTrue(lane.closed)
+        self.assertEqual(client.calls[-1][0], "DELETE")
+
+    def test_an_admin_message_shows_over_the_video(self):
+        self.lane([[("message", "Maintenance", "Back at 9")], [], [("message", "", "No title")]])
+        state = self.run_player(FakeClient(), self.ticks())
+        self.assertEqual(state.notices, ["Back at 9", "No title"])
+        self.assertEqual(state.notice_headings, ["Maintenance", "Silo"])
+        self.assertEqual(sum("event=admin_message" in line for line in state.logs), 2)
+        self.assertFalse(any("Back at 9" in line for line in state.logs))  # The admin's words stay out of the log.
+
+    def test_admin_pause_and_resume_drive_kodi(self):
+        # The last of a tick's pause and resume wins; Kodi's pause() toggles.
+        self.lane([[("unpause",), ("pause",)], [("pause",)], [("unpause",)], [("unpause",)]])
+        state = self.run_player(FakeClient(), self.ticks(events={1: "pause"}))
+        self.assertEqual(getattr(state, "pauses", 0), 2)
+        self.assertEqual(state.controller.next_action, None)
+
+    def test_an_admin_stop_ends_playback_and_says_why(self):
+        self.lane([[], [("stop", "An administrator stopped this playback session.")]])
+        client = FakeClient()
+        state = self.run_player(client, self.ticks())
+        self.assertEqual(state.controller.next_action, {"stop": "admin"})
+        self.assertEqual(state.notices, ["An administrator stopped this playback session."])
+        self.assertEqual(client.calls[-1][0], "DELETE")
+        self.assertTrue(any("event=admin_stop" in line for line in state.logs))
+
+    def test_an_admin_stop_wins_over_the_session_ending_it_causes(self):
+        # The server ends the session once this player answers the stop; the reporter may hear first.
+        self.lane([[("stop", "An administrator stopped this playback session.")]])
+        with patch("silo.playback.ProgressReporter.status", return_value=(1, "session_ended", True, None)):
+            state = self.run_player(FakeClient(), self.ticks())
+        self.assertEqual(state.dialogs, [])
+        self.assertEqual(state.notices, ["An administrator stopped this playback session."])
+
+    def test_a_stop_from_anyone_else_ends_playback_quietly(self):
+        self.lane([[("stop", None)]])
+        state = self.run_player(FakeClient(), self.ticks())
+        self.assertEqual(state.controller.next_action, {"stop": "admin"})
+        self.assertEqual(state.notices, [])
+
+    def test_a_watch_party_lane_is_told_so(self):
+        lane = self.lane([[("message", "", "Hello, party")]])
+        self.party = FakeParty([])
+        state = self.run_player(FakeClient(), self.ticks())
+        self.assertTrue(lane.opened[0][3])
+        self.assertEqual(state.notices, ["Hello, party"])
+
+    def test_a_lane_that_cannot_open_never_stops_playback(self):
+        def configure(controller, state):
+            def broken(*args, **kwargs):
+                raise RuntimeError("no socket here")
+            controller.control_lane = broken
+
+        self.configure = configure
+        client = FakeClient()
+        state = self.run_player(client, self.ticks())
+        self.assertTrue(any("event=control_unavailable" in line for line in state.logs))
+        self.assertEqual(state.dialogs, [])
+        self.assertTrue(any("event=native_stopped" in line for line in state.logs))
 
 
 class ControllerTests(KodiHarness):
