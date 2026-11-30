@@ -114,19 +114,24 @@ class LaneTests(unittest.TestCase):
     def open(self, *sockets, tickets=None, party=False):
         self.client = FakeClient(tickets or [{"ticket": "t1"}, {"ticket": "t2"}, {"ticket": "t3"}])
         self.sockets = list(sockets)
-        self.connects, self.events = [], []
+        self.connects, self.events, self.waits = [], [], []
 
         def connect(url, protocols, **kwargs):
             self.connects.append((url, protocols))
             if not self.sockets:
-                raise wsclient.HandshakeError("no more sockets", 503)
+                raise wsclient.HandshakeError("no more sockets", 404)
             answer = self.sockets.pop(0)
             if isinstance(answer, Exception):
                 raise answer
             return answer
 
+        def wait(seconds):
+            self.waits.append(seconds)
+            time.sleep(0.01)
+            return False
+
         lane = control_lane.start(self.client, SESSION, "install-1", "1.1.1", party=party,
-                                  log=self.events.append, connect=connect, backoff=(0.01, 0.01))
+                                  log=self.events.append, connect=connect, backoff=(0.01, 0.01), wait=wait)
         self.addCleanup(lane.close)
         return lane
 
@@ -190,8 +195,32 @@ class LaneTests(unittest.TestCase):
         self.assertTrue(wait_for(lambda: len(sock.sent) >= 1))
         self.assertEqual(self.connects[0][1][1], "silo.ticket.t3")
 
+    def test_a_session_the_server_is_still_rebuilding_is_asked_again_after_its_wait(self):
+        # After a server restart the mint answers 503 until Kodi's next media request
+        # rebuilds the session; it says how long to wait.
+        sock = FakeSocket()
+        lane = self.open(sock, tickets=[ApiError(503, "Not active yet", "dependency_unavailable",
+                                                 {"Retry-After": "5"}),
+                                        ApiError(503, "Unavailable", "dependency_unavailable",
+                                                 {"retry-after": "600"}),
+                                        {"ticket": "t3"}])
+        self.assertTrue(wait_for(lambda: sock.sent))
+        self.assertIsNone(lane.ended)
+        self.assertEqual(self.connects[0][1][1], "silo.ticket.t3")
+        self.assertEqual(self.waits[:2], [5.0, 60.0])  # Never sooner than asked, at most a minute.
+
+    def test_a_refused_upgrade_asks_for_a_new_ticket(self):
+        # 401 at the upgrade: the ticket was spent or could not be read; 503: the
+        # server could not check the sign-in. Neither is the session ending.
+        sock = FakeSocket()
+        lane = self.open(wsclient.HandshakeError("expired", 401), wsclient.HandshakeError("busy", 503), sock)
+        self.assertTrue(wait_for(lambda: sock.sent))
+        self.assertIsNone(lane.ended)
+        self.assertEqual([protocols[1] for _url, protocols in self.connects],
+                         ["silo.ticket.t1", "silo.ticket.t2", "silo.ticket.t3"])
+
     def test_the_lane_gives_up_when_the_session_is_gone_or_not_this_profiles(self):
-        for status in (401, 403, 404, 410, 503):
+        for status in (401, 403, 404, 410):
             with self.subTest(status=status):
                 lane = self.open(tickets=[ApiError(status, "No")])
                 self.assertTrue(wait_for(lambda: lane.ended is not None))

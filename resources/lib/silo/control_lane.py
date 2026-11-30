@@ -14,8 +14,9 @@ Party the room owns pause and play, so those are refused there.
 
 A dropped socket reconnects with a fresh ticket. A session that has ended or is not
 this profile's, a sign-in that is gone, or a server without the control socket ends
-the lane. Silo's docs/realtime-api.md and docs/architecture/playback-protocol-v3.md
-describe the protocol.
+the lane. After a server restart the ticket answers 503 until Kodi's next media request
+rebuilds the session, so a 503 is asked again, never sooner than its Retry-After. Silo's
+docs/realtime-api.md and docs/architecture/playback-protocol-v3.md describe the protocol.
 """
 
 import json
@@ -36,9 +37,14 @@ STOPPED_NOTICE = "An administrator stopped this playback session."
 ENDED_NOTICE = "An administrator ended this playback session."
 RESTART_TITLE = "Server restarting"
 RESTART_MESSAGE = "Playback may end shortly while the server restarts."
-# Answers that asking again will not change: signed out, not this profile's session,
-# the session ended, or a server without the control socket.
-FINAL_STATUSES = frozenset({400, 401, 403, 404, 405, 410, 422, 501, 503})
+# Answers that asking again will not change: signed out (the client already refreshed
+# once), not this profile's session, the session ended, or a server without the
+# control socket. 503 (not rebuilt here yet, or the sign-in could not be checked) and
+# 409 are asked again.
+MINT_FINAL = frozenset({400, 401, 403, 404, 405, 410, 422, 501})
+# At the upgrade a 401 means the ticket was spent or could not be read: mint another.
+UPGRADE_FINAL = MINT_FINAL - {401}
+MAX_RETRY_AFTER = 60.0
 HEALTHY_SECONDS = 30.0
 
 
@@ -59,6 +65,16 @@ def socket_url(server_url, session_id):
     scheme = "wss" if parts.scheme == "https" else "ws"
     path = parts.path.rstrip("/") + "/api/v2" + _session_path(session_id) + "/ws"
     return urlunsplit((scheme, parts.netloc, path, "", ""))
+
+
+def _retry_after(headers):
+    """Seconds a refusal asks to wait (Retry-After), at most a minute; 0 without one."""
+    value = next((value for key, value in (headers or {}).items() if str(key).lower() == "retry-after"), None)
+    try:
+        seconds = float(str(value).strip())
+    except (TypeError, ValueError):
+        return 0.0
+    return min(max(seconds, 0.0), MAX_RETRY_AFTER)
 
 
 def _text(payload, key):
@@ -96,15 +112,15 @@ def decide(frame, party=False):
 
 
 def start(client, session_id, installation_id, version, party=False, log=None, connect=wsclient.connect,
-          backoff=(2.0, 4.0, 8.0, 16.0, 30.0)):
+          backoff=(2.0, 4.0, 8.0, 16.0, 30.0), wait=None):
     """Open the lane for one playback session; ``close()`` it when playback ends."""
     return ControlLane(client, session_id, installation_id, version, party=party, log=log, connect=connect,
-                       backoff=backoff).start()
+                       backoff=backoff, wait=wait).start()
 
 
 class ControlLane:
     def __init__(self, client, session_id, installation_id, version, party=False, log=None,
-                 connect=wsclient.connect, backoff=(2.0, 4.0, 8.0, 16.0, 30.0), mono=time.monotonic):
+                 connect=wsclient.connect, backoff=(2.0, 4.0, 8.0, 16.0, 30.0), mono=time.monotonic, wait=None):
         self.client = client
         self.session_id = str(session_id)
         self.installation_id = installation_id
@@ -119,6 +135,8 @@ class ControlLane:
         self._actions = []
         self._socket = None
         self._stop = threading.Event()
+        # wait(seconds) sleeps between attempts and returns True once the lane is closed.
+        self.wait = wait or self._stop.wait
         self._thread = None
 
     def start(self):
@@ -155,7 +173,7 @@ class ControlLane:
     def _run(self):
         failures = 0
         while not self._stop.is_set():
-            sock, opened_at = None, None
+            sock, opened_at, asked = None, None, 0.0
             try:
                 value = ticket(self.client, self.session_id, self.installation_id)
                 if not value:
@@ -179,12 +197,13 @@ class ControlLane:
                 while not self._stop.is_set():
                     self._handle(sock, sock.recv())
             except ApiError as error:
-                if error.status in FINAL_STATUSES:
+                if error.status in MINT_FINAL:
                     self._give_up(error.status)
                     return
+                asked = _retry_after(error.headers)
                 self.log("control_ticket_failed")
             except wsclient.HandshakeError as error:
-                if error.status in FINAL_STATUSES:
+                if error.status in UPGRADE_FINAL:
                     self._give_up(error.status)
                     return
                 self.log("control_connect_failed")
@@ -202,7 +221,7 @@ class ControlLane:
             if opened_at is not None and self.mono() - opened_at >= HEALTHY_SECONDS:
                 failures = 0
             failures += 1
-            if self._stop.wait(self.backoff[min(failures - 1, len(self.backoff) - 1)]):
+            if self.wait(max(self.backoff[min(failures - 1, len(self.backoff) - 1)], asked)):
                 return
 
     def _handle(self, sock, text):
