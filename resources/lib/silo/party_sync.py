@@ -31,7 +31,12 @@ BUFFERING_AFTER = 2.0
 MAX_WAIT = 5.0          # A command is never held longer than this past its arrival.
 OWN_ACTION = 1.5        # Player state changes this soon after ours are ours.
 REQUEST_WAIT = 3.0      # …and after asking the room, until its command arrives.
-TOLERANCE = 1.0         # Off by more than this: seek (a waiting seek is counted within it too).
+TOLERANCE = 1.0         # Off by more than this: seek (a guest's ready after a room seek too).
+# How far short of a waiting seek the room still counts a ready, as Silo's server does: a
+# rebuilt stream lands on a segment boundary, often short. This guest's own catch-up seek
+# after a stall names its session; the host's landing becomes the room's position.
+OWN_SEEK_READY = 5.0
+HOST_SEEK_READY = 15.0
 USER_SEEK = 5.0         # A jump this large that we did not make is the viewer's seek.
 CORRECTION_GAP = 5.0
 NOTICES = {
@@ -58,7 +63,7 @@ class RoomPlayback:
         self.last_command_id = None
         self.reference = None        # (position at execute_at, execute_at, playing)
         self.expected_paused = True  # A member's player never starts on its own.
-        self.armed = None            # (command_id, seek target or None) awaiting readiness
+        self.armed = None            # (command_id, seek target or None, ready window, armed at)
         self.quiet_until = 0.0
         self.last_report = None
         self.last_ready = None
@@ -184,7 +189,12 @@ class RoomPlayback:
         self.quiet_until = now + OWN_ACTION
         self.strikes = 0
         if state == "waiting":
-            self.armed = (command.get("command_id"), goal if action == "seek" else None)
+            window = TOLERANCE
+            if action == "seek" and room.get("self_role") == "host":
+                window = HOST_SEEK_READY
+            elif action == "seek" and command.get("session_id"):
+                window = OWN_SEEK_READY
+            self.armed = (command.get("command_id"), goal if action == "seek" else None, window, now)
             self.last_ready = None
         return actions
 
@@ -199,8 +209,11 @@ class RoomPlayback:
             self.armed = None
         if stalled or not (waiting or catching_up) or paused != self.expected_paused:
             return
-        if waiting and self.armed[1] is not None and abs(position - self.armed[1]) > TOLERANCE:
-            return
+        if waiting and self.armed[1] is not None:
+            _command_id, target, window, armed_at = self.armed
+            # A ready names the seek, so it waits until Kodi has run it (a later tick).
+            if now <= armed_at or abs(position - target) > window:
+                return
         if self.last_ready is not None and now - self.last_ready < READY_INTERVAL:
             return
         self.last_ready = now

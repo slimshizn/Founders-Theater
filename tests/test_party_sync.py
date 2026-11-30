@@ -147,6 +147,39 @@ class RoomPlaybackTests(unittest.TestCase):
         self.tick(0.0, True, seconds=0.5)
         self.assertEqual(self.session.kinds().count("ready"), 2)
 
+    def readies(self):
+        return [frame for frame in self.session.sent if frame["type"] == "ready"]
+
+    def test_a_guests_own_catch_up_seek_is_ready_within_five_seconds(self):
+        # After a stall the room pauses and sends this guest alone a seek (it names the
+        # session); a rebuilt stream often lands a few seconds short, which the room accepts.
+        self.session.commands.append(command(self.time, "seek", 100.0, after=0.0, state="waiting", session_id="s1"))
+        self.assertEqual(self.tick(97.0, True), [("seek", 100.0)])
+        self.assertEqual(self.readies(), [])  # Not before the seek has run.
+        self.tick(94.5, True, seconds=0.5)
+        self.assertEqual(self.readies(), [])  # 5.5 s short: still waiting for Kodi to land.
+        self.tick(96.5, True, seconds=0.5)
+        self.assertEqual(self.readies()[-1], {"type": "ready", "session_id": "s1", "position_seconds": 96.5,
+                                              "is_paused": True, "command_id": "c1"})
+        self.assertEqual(len(self.readies()), 1)
+
+    def test_a_room_seek_is_ready_only_within_a_second_for_a_guest(self):
+        self.session.commands.append(command(self.time, "seek", 100.0, after=0.0, state="waiting"))
+        self.tick(80.0, True)
+        self.tick(97.0, True, seconds=0.5)
+        self.assertEqual(self.readies(), [])
+        self.tick(99.4, True, seconds=0.5)
+        self.assertEqual(self.readies()[-1]["position_seconds"], 99.4)
+
+    def test_the_host_is_ready_within_fifteen_seconds_and_the_room_starts_from_there(self):
+        self.session.room["self_role"] = "host"
+        self.session.commands.append(command(self.time, "seek", 600.0, after=0.0, state="waiting"))
+        self.tick(100.0, True)
+        self.tick(584.0, True, seconds=0.5)
+        self.assertEqual(self.readies(), [])
+        self.tick(588.0, True, seconds=0.5)
+        self.assertEqual(self.readies()[-1]["position_seconds"], 588.0)
+
     def test_play_runs_at_its_instant_from_where_the_room_is_by_then(self):
         self.session.room["playback_state"] = "playing"
         self.session.commands.append(command(self.time, "play", 30.0, after=0.0))
