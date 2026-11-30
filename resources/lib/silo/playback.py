@@ -82,6 +82,11 @@ SUPPORTED_DELIVERIES = ("original_http",) + HLS_DELIVERIES
 REPLAN_OPERATIONS = ("failure_recovery", "seek_reanchor", "track_change", "quality_change")
 INTENT_OPERATIONS = ("track_change", "quality_change")
 MAX_RECOVERY_ATTEMPTS = 3
+# Offered when the server lists them. paused_timeout_v1 promises to leave the player, with
+# its own notice, when the server ends a session left paused past the admin's limit.
+NEGOTIATED_FEATURES = ("subrip_sidecar_v1", "paused_timeout_v1")
+PAUSED_TIMEOUT_CODE = "playback_session_paused_timeout"
+PAUSED_TIMEOUT_MESSAGE = "Playback stopped because it was paused for too long. Open the title again."
 SUBTITLE_LIMIT = 8 * 1024 * 1024
 # How long, after the first frame, a sidecar subtitle may still hold up the start
 # of playback; a slower one (Silo extracting an embedded track) loads mid-play.
@@ -271,7 +276,7 @@ class PlaybackSession:
         self.server_features = [str(value) for value in capability.get("features") or []]
         # This diagnostic key cannot be confused with old client-minted ids.
         self.client.store.set("playback_installation_id", identity)
-        return [feature for feature in ("subrip_sidecar_v1",) if feature in capability.get("features", [])]
+        return [feature for feature in NEGOTIATED_FEATURES if feature in capability.get("features", [])]
 
     def _capabilities(self):
         return playback_capabilities(self.mode, self.version, self.options.get("max_resolution", "auto"),
@@ -813,6 +818,13 @@ def plan_duration(plan):
     except (KeyError, TypeError, ValueError, PlaybackError):
         return None
     return duration - offset if duration > offset else None
+
+
+def _ended_message(error, default):
+    """What the viewer reads when the server ended the session: why, when it says so."""
+    if isinstance(error, ApiError) and error.code == PAUSED_TIMEOUT_CODE:
+        return PAUSED_TIMEOUT_MESSAGE
+    return default
 
 
 def quality_name(label):
@@ -1379,7 +1391,7 @@ class PlaybackController:
                     if buffering_replan is not None:
                         buffering.on_replan_failed()
                     if isinstance(error, ApiError) and error.status in (404, 410):
-                        raise PlaybackError("The playback session ended. Open the title again.")
+                        raise PlaybackError(_ended_message(error, "The playback session ended. Open the title again."))
                     if buffering_replan is None:
                         notify("Silo could not change playback. Try again.")
                     return None
@@ -1606,7 +1618,8 @@ class PlaybackController:
                 if fatal:
                     if notice == "controller_stalled":
                         raise PlaybackError("Playback stopped after Kodi stopped reporting its position. Open the title again.")
-                    raise PlaybackError("The playback session ended or needs sign-in. Open the title again.")
+                    raise PlaybackError(_ended_message(
+                        error, "The playback session ended or needs sign-in. Open the title again."))
                 try:
                     current = player.getTime()
                 except RuntimeError:

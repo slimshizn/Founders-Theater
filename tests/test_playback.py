@@ -527,6 +527,14 @@ class PlaybackSessionTests(unittest.TestCase):
         self.assertNotIn("subtitle_track_index", body)
         assert_contract(self, body, "PlaybackStartBody")
 
+    def test_start_promises_to_leave_on_a_paused_timeout_when_the_server_offers_it(self):
+        client = FakeClient()
+        client.capabilities["features"] = ["subrip_sidecar_v1", "paused_timeout_v1"]
+        PlaybackSession(client, options={}).start("file-a")
+        body = client.calls[-1][2]
+        self.assertEqual(body["client_features"], ["subrip_sidecar_v1", "paused_timeout_v1"])
+        assert_contract(self, body, "PlaybackStartBody")
+
 
     def test_chosen_subtitle_is_requested_by_playback_index(self):
         client = FakeClient()
@@ -956,6 +964,20 @@ class ControlLaneControllerTests(KodiHarness):
 
 
 class ControllerTests(KodiHarness):
+    def test_a_session_the_server_ended_after_a_long_pause_says_so(self):
+        ended = ApiError(410, "Playback stopped because it was paused for too long.",
+                         "playback_session_paused_timeout")
+        with patch("silo.playback.ProgressReporter.status", return_value=(1, "session_ended", True, ended)):
+            state = self.run_player(FakeClient(), [(1 + index * 0.25, None) for index in range(6)], start=0)
+        self.assertEqual(state.dialogs[0][1], "Playback stopped because it was paused for too long. "
+                                              "Open the title again.")
+
+    def test_any_other_ended_session_keeps_its_message(self):
+        ended = ApiError(410, "The playback session has ended.", "playback_session_ended")
+        with patch("silo.playback.ProgressReporter.status", return_value=(1, "session_ended", True, ended)):
+            state = self.run_player(FakeClient(), [(1 + index * 0.25, None) for index in range(6)], start=0)
+        self.assertEqual(state.dialogs[0][1], "The playback session ended or needs sign-in. Open the title again.")
+
     def test_back_out_of_fullscreen_stops_playback(self):
         self.conditions = FullscreenFor(3)
         client = FakeClient()
@@ -1987,6 +2009,14 @@ class ConvertedControllerTests(KodiHarness):
         client.replans = [ApiError(404, "Gone", "playback_session_not_found")]
         state = self.run_player(client, [(10, None), (10.25, None)], start=0)
         self.assertIn("session ended", state.dialogs[0][1])
+
+    def test_a_change_after_a_long_pause_ended_the_session_says_so(self):
+        self.fake_extras = ScriptedExtras([{"replan": "quality", "quality": "720p-low"}])
+        client = FakeClient(hls_decision())
+        client.replans = [ApiError(410, "Paused too long", "playback_session_paused_timeout")]
+        state = self.run_player(client, [(10, None), (10.25, None)], start=0)
+        self.assertEqual(state.dialogs[0][1], "Playback stopped because it was paused for too long. "
+                                              "Open the title again.")
 
     def test_audio_track_change_on_a_converted_stream_is_a_track_change_replan(self):
         self.fake_extras = ScriptedExtras([{"replan": "track", "audio_index": 0}])
