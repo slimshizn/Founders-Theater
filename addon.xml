@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<addon id="script.founderstheater" name="Founders Theater" version="1.1.1" provider-name="slimshizn">
+<addon id="script.founderstheater" name="Founders Theater" version="1.1.2" provider-name="slimshizn">
   <requires>
     <import addon="xbmc.python" version="3.0.1" />
     <import addon="xbmc.gui" version="5.17.0" />
@@ -14,14 +14,12 @@
     <disclaimer lang="en_GB">Founders Theater is not made or endorsed by the Silo project. Select HDR and Dolby Vision settings that your device and display support.</disclaimer>
     <license>AGPL-3.0-or-later</license>
     <platform>all</platform>
-    <news>v1.1.1 (2026-11-24)
-- Watch Party: start one from the profile menu where you pick the title or everyone votes. Everyone suggests titles and votes, and the host starts the leader or any other suggestion.
-- Invite friends with the Watch Party's code or a QR code, or join with an invite link.
-- Back in the lobby keeps the Watch Party open: the profile menu returns to it, and a title page offers Suggest to Party, Add to party or Play for everyone.
-- Rejoin a Watch Party after this profile joins it on another device or the connection is lost, or rejoin your last one from the profile menu.
-- If your server can't play a Watch Party's file for this device, the party moves everyone to another version of it where the server offers that.
-- The Watch Party lobby and title lists say who in the party has seen a title or is part way through it.
-- The profile menu leaves out Watchlist, Favorites and History, which For You already has.</news>
+    <news>v1.1.2 (2026-11-30)
+- Messages your server's admin sends to what you're watching show over the video, as does your server's notice before a restart. The admin can also pause, resume or stop playback from the server's dashboard.
+- After your server restarts, the admin's messages and controls keep reaching what you're watching.
+- When your server ends playback that stayed paused too long, Founders Theater says so instead of asking you to sign in.
+- A Watch Party no longer holds everyone back when a viewer's catch-up, or the host's jump, lands a few seconds short.
+- Quality preference no longer offers Original, which Silo retired; a profile set to it uses Automatic.</news>
     <assets>
       <icon>resources/icon.png</icon>
     </assets>
