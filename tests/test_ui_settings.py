@@ -280,7 +280,7 @@ class ProfileSaveTests(unittest.TestCase):
                 self.assertEqual(value_label(window, index), "On" if expected else "Off")
 
     def test_pickers_preselect_the_current_value_and_save_the_choice(self):
-        cases = ((PLAYBACK, "quality_preference", 0, 2, "2160p", "4K (2160p)"),
+        cases = ((PLAYBACK, "quality_preference", 0, 1, "2160p", "4K (2160p)"),
                  (AUDIO, "language", 0, 4, "de", "German"),
                  (AUDIO, "subtitle_language", 1, 3, "fr", "French"),
                  (AUDIO, "subtitle_mode", 0, 2, "forced_only", "Forced only"))
@@ -294,6 +294,18 @@ class ProfileSaveTests(unittest.TestCase):
                 self.assertEqual(application.dialog.select.call_args[1]["preselect"], current)
                 application.update_profile.assert_called_once_with({key: value})
                 self.assertEqual(value_label(window, index), label)
+
+    def test_original_quality_is_gone_and_a_profile_left_on_it_reads_as_automatic(self):
+        # Silo retired Original: the server plays it as Automatic.
+        application = make_application(profile=full_profile(quality_preference="original"))
+        application.dialog.select.return_value = -1
+        window = open_window(application)
+        select_category(window, PLAYBACK)
+        index = click(window, "quality_preference")
+        self.assertNotIn("Original", application.dialog.select.call_args[0][1])
+        self.assertEqual(application.dialog.select.call_args[1]["preselect"], 0)
+        self.assertEqual(value_label(window, index), "Automatic")
+        application.update_profile.assert_not_called()
 
     def test_default_language_is_sent_as_none(self):
         application = make_application(profile=full_profile(subtitle_language="ja"))

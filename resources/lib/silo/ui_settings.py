@@ -25,8 +25,9 @@ SERVER, SERVER_CHOICE = "server", "server_choice"
 # KODI rows show and change one of Kodi's own settings (frame-rate matching) through JSON-RPC.
 KODI = "kodi"
 
-QUALITIES = (("auto", "Automatic"), ("original", "Original"), ("2160p", "4K (2160p)"),
-             ("1080p", "1080p"), ("720p", "720p"))
+QUALITIES = (("auto", "Automatic"), ("2160p", "4K (2160p)"), ("1080p", "1080p"), ("720p", "720p"))
+# Silo retired Original quality and plays a profile still on it as Automatic.
+QUALITY_ALIASES = {"original": "auto"}
 SUBTITLE_MODES = (("auto", "Automatic"), ("always", "Always"), ("forced_only", "Forced only"), ("off", "Off"))
 # ISO 639-1 codes; None is the profile default and is sent as null.
 LANGUAGES = ((None, "Default"), ("en", "English"), ("es", "Spanish"), ("fr", "French"), ("de", "German"),
@@ -50,8 +51,9 @@ PROFILE_SELECT_CHOICES = (("auto", "Only when no profile is saved"), ("always", 
                           ("1h", "After 1 hour away"), ("12h", "After 12 hours away"))
 
 
-def row(kind, label, key=None, choices=None, default=None, hint=""):
-    return {"kind": kind, "label": label, "key": key, "choices": choices, "default": default, "hint": hint}
+def row(kind, label, key=None, choices=None, default=None, hint="", aliases=None):
+    return {"kind": kind, "label": label, "key": key, "choices": choices, "default": default, "hint": hint,
+            "aliases": aliases or {}}
 
 
 PLAYBACK = ("Playback", (
@@ -59,7 +61,7 @@ PLAYBACK = ("Playback", (
     row(TOGGLE, "Skip credits automatically", "auto_skip_credits"),
     row(TOGGLE, "Skip recaps automatically", "auto_skip_recap"),
     row(CHOICE, "Quality preference", "quality_preference", QUALITIES, "auto",
-        "The quality Silo converts to when this device cannot play the original file."),
+        "The quality Silo converts to when this device cannot play the original file.", QUALITY_ALIASES),
     row(DEVICE_CHOICE, "Rewind when resuming", "resume_rewind", REWIND_CHOICES,
         hint="Goes back a few seconds when you continue watching."),
     row(DEVICE_CHOICE, "Ask if you're still watching", "still_watching", STILL_WATCHING_CHOICES,
@@ -151,6 +153,7 @@ def normalized(value):
 def choice_index(item, value):
     values = [code for code, _label in item["choices"]]
     value = normalized(value)
+    value = item.get("aliases", {}).get(value, value)
     if value is None and item["default"] is not None:
         value = item["default"]
     return values.index(value) if value in values else -1
