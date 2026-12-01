@@ -94,7 +94,6 @@ def playback_capabilities(mode="auto", app_version="1.1.2", max_resolution="auto
     }
     context = {
         "protocol_version": 3, "form_factor": "tv", "app_version": app_version,
-        "app_channel": "private-alpha",
         "device": {"platform": platform.system()[:32],
                    "os_version": platform.release()[:128]},
         "output": {"hdr_details": dict(hdr)},

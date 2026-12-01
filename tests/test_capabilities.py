@@ -125,6 +125,10 @@ class CapabilityTests(unittest.TestCase):
         for container in ("mkv", "mp4", "avi", "ts", "m2ts", "webm", "wmv", "ogg"):
             self.assertIn(container, codecs["containers"])
 
+    def test_context_names_no_release_channel(self):
+        _, context = playback_capabilities("auto")
+        self.assertNotIn("app_channel", context)
+
     def test_unknown_resolution_falls_back_per_hdr_mode(self):
         self.assertEqual(playback_capabilities("auto", max_resolution="8k")[0]["max_resolution"], "1080p")
         self.assertEqual(playback_capabilities("hdr10", max_resolution="auto")[0]["max_resolution"], "2160p")
