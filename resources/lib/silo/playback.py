@@ -17,6 +17,8 @@ from .storage import StorageError
 
 # How long fullscreen video must be gone before playback stops (see the poll loop).
 LEFT_FULLSCREEN_SECONDS = 1.0
+# How long cleanup waits for Kodi to finish a stop this add-on posted, before the relay closes.
+STOP_SETTLE_SECONDS = 10.0
 # How long Kodi has to reach a saved position; converted streams start converting there on demand.
 RESUME_TIMEOUT, RESUME_TIMEOUT_CONVERTED = 10, 30
 # How long after play() a stop or end may still be the previous item's (see Player).
@@ -1112,11 +1114,23 @@ class PlaybackController:
             nonlocal stop_requested
             if opened and not player.finished and not stop_requested:
                 stop_requested = True
-                player.switching, player.quiet_until = False, 0.0
-                try:
-                    player.stop()
-                except RuntimeError:
-                    log_event("native_stop_unavailable")
+                # Our own stop must count, even inside a window that ignores stale ones.
+                player.switching, player.quiet_until, player.opening_until = False, 0.0, 0.0
+                # Posted, not Player.stop(): that call keeps Python's lock until Kodi has
+                # stopped, and Kodi's last requests for a closing stream go to the
+                # loopback relay, which needs that lock to answer. Each would wait on
+                # the other until Kodi's request timed out.
+                xbmc.executebuiltin("PlayerControl(Stop)")
+
+        def await_stop():
+            """Let Kodi finish a stop posted above before the relay closes.
+
+            The wait releases Python's lock, so the relay can still answer Kodi.
+            """
+            deadline = time.monotonic() + STOP_SETTLE_SECONDS
+            while stop_requested and not player.finished and time.monotonic() < deadline:
+                if monitor.waitForAbort(0.1):
+                    return
 
         def source_position():
             if latest_sample is not None:
@@ -1826,6 +1840,7 @@ class PlaybackController:
             if extras is not None:
                 extras.close()
             stop_local()
+            await_stop()
             try:
                 buffering.on_playback_stopped()  # Sends the playing plan's summary.
             except Exception:  # Diagnostics must never break cleanup.

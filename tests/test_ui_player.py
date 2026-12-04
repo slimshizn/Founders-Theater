@@ -184,9 +184,12 @@ class FakeDialog:
 
 GUI = SimpleNamespace(WindowXMLDialog=FakeWindow, ListItem=FakeListItem, Dialog=FakeDialog)
 with patch.dict(sys.modules, {"xbmc": XBMC, "xbmcgui": GUI}):
-    for name in ("silo.ui_player", "silo.ui_common"):
+    for name in ("silo.ui_player", "silo.ui_common", "silo.ui_overlay"):
         sys.modules.pop(name, None)
     ui_player = importlib.import_module("silo.ui_player")
+    ui_overlay = importlib.import_module("silo.ui_overlay")
+    # Other test modules import the overlay with their own Kodi stand-ins.
+    sys.modules.pop("silo.ui_overlay", None)
     sys.modules.pop("skin_player", None)
     sys.path.insert(0, str(ROOT / "scripts"))
     try:
@@ -229,6 +232,18 @@ def action(action_id):
 
 
 BACK, LEFT, RIGHT, UP, DOWN = 92, 1, 2, 3, 4
+
+
+class TransportKeyTests(unittest.TestCase):
+    def setUp(self):
+        KODI.reset()
+
+    def test_stop_over_an_overlay_is_posted_to_kodi(self):
+        # Player.stop() keeps Python's lock until Kodi has stopped, while a
+        # stream played through the loopback relay needs it to close.
+        self.assertTrue(ui_overlay.forward_transport(ui_overlay.ACTION_STOP))
+        self.assertEqual(KODI.builtins, ["PlayerControl(Stop)"])
+        self.assertEqual(KODI.player.calls, [])
 
 
 class MenuTestCase(unittest.TestCase):

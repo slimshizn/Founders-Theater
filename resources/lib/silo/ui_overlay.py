@@ -22,7 +22,9 @@ def forward_transport(action_id):
         if action_id in (ACTION_PAUSE, ACTION_PLAYER_PLAY):
             xbmc.Player().pause()
         elif action_id == ACTION_STOP:
-            xbmc.Player().stop()
+            # Posted, not Player.stop(): that call keeps Python's lock until Kodi has
+            # stopped, and a stream played through the loopback relay needs it to close.
+            xbmc.executebuiltin("PlayerControl(Stop)")
         else:
             return False
     except RuntimeError:

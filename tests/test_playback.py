@@ -15,8 +15,8 @@ from urllib.parse import parse_qs
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "resources/lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from silo.playback import (CAPABILITY_TERMINALS, PlaybackController, PlaybackError, PlaybackSession,
-                           ProgressReporter, ResumeGuard, StallRecovery, embedded_subtitle_index,
+from silo.playback import (CAPABILITY_TERMINALS, STOP_SETTLE_SECONDS, PlaybackController, PlaybackError,
+                           PlaybackSession, ProgressReporter, ResumeGuard, StallRecovery, embedded_subtitle_index,
                            effective_file_id, kodi_media_url, plan_duration, rewound_start, select_file,
                            server_anchored, subtitle_extension)
 from silo.api import ApiError, SiloClient
@@ -616,8 +616,10 @@ class ResumeGuardTests(unittest.TestCase):
 class FakeRelay:
     """Stands in for the loopback relay; records what it was asked to serve."""
 
+    playing = None  # The harness's "is Kodi still playing?" probe.
+
     def __init__(self, client):
-        self.routes, self.closed = [], False
+        self.routes, self.closed, self.playing_at_close = [], False, None
         FakeRelay.last = self
 
     def register(self, url, headers):
@@ -625,6 +627,8 @@ class FakeRelay:
         return "http://127.0.0.1:9/relay/" + url.rsplit("/", 1)[-1]
 
     def close(self):
+        if FakeRelay.playing is not None:
+            self.playing_at_close = FakeRelay.playing()
         self.closed = True
 
 
@@ -678,14 +682,10 @@ class KodiHarness(unittest.TestCase):
                 state.seeks.append(seconds)
 
             def stop(self):
-                if self.finished:
-                    raise AssertionError("Stopped player was queried again")
-                state.in_callback = True
-                try:
-                    self.onPlayBackStopped()
-                finally:
-                    state.in_callback = False
-                self.playing = False
+                # Kodi's Player.stop() keeps Python's lock until its main thread has
+                # stopped, and stopping makes Kodi's last requests to the loopback
+                # relay, which needs that lock: each waits on the other.
+                raise AssertionError("Player.stop() deadlocks against the relay; post PlayerControl(Stop)")
 
             def showSubtitles(self, enabled):
                 state.visibility.append(enabled)
@@ -716,6 +716,16 @@ class KodiHarness(unittest.TestCase):
                 # Yield to the real reporter thread; production Monitor does so.
                 time.sleep(0.001)
                 state.now += seconds
+                if state.stop_posted:
+                    # Kodi carries out a posted stop on its own thread and reports it later.
+                    state.stop_posted = False
+                    state.in_callback = True
+                    try:
+                        state.player.onPlayBackStopped()
+                    finally:
+                        state.in_callback = False
+                    state.player.playing = False
+                    return False
                 if pending:
                     position, action = pending.pop(0)
                     state.player.position = position
@@ -755,7 +765,14 @@ class KodiHarness(unittest.TestCase):
         windows = getattr(self, "platform_windows", False)
         conditions = getattr(self, "conditions", set())
         state.notices, state.notice_headings = [], []
-        xbmc = SimpleNamespace(Player=KodiPlayer, Monitor=Monitor, executebuiltin=lambda command: None,
+        state.builtins, state.stop_posted = [], False
+
+        def executebuiltin(command):
+            state.builtins.append(command)
+            if command == "PlayerControl(Stop)" and not getattr(test, "kodi_ignores_stop", False):
+                state.stop_posted = True
+
+        xbmc = SimpleNamespace(Player=KodiPlayer, Monitor=Monitor, executebuiltin=executebuiltin,
                                log=lambda message, level: state.logs.append(message), LOGWARNING=2, LOGINFO=1,
                                getCondVisibility=lambda name: name in conditions or (
                                    windows and name == "System.Platform.Windows"))
@@ -770,6 +787,7 @@ class KodiHarness(unittest.TestCase):
             controller = PlaybackController(client, addon)
             controller.relay_factory = FakeRelay
             FakeRelay.last = None
+            FakeRelay.playing = lambda: bool(state.player is not None and state.player.playing)
             state.controller = controller
             if getattr(self, "configure", None):
                 self.configure(controller, state)
@@ -1909,8 +1927,33 @@ def steady(start, count, step=0.25):
 class ConvertedControllerTests(KodiHarness):
     def tearDown(self):
         PlaybackController.streak.reset()
-        for name in ("fake_extras", "configure", "conditions", "fail_opens", "exact_start"):
+        for name in ("fake_extras", "configure", "conditions", "fail_opens", "exact_start", "kodi_ignores_stop"):
             self.__dict__.pop(name, None)
+
+    def test_up_next_posts_the_stop_and_closes_the_relay_once_kodi_has_stopped(self):
+        self.fake_extras = ScriptedExtras([{"stop": "next", "item": {"content_id": "e2"}, "auto": True}])
+        state = self.run_player(FakeClient(hls_decision()), [(1, None), (2, None)], start=0)
+        self.assertTrue(any("event=stop_for_next" in line for line in state.logs))
+        self.assertEqual(state.builtins.count("PlayerControl(Stop)"), 1)
+        self.assertTrue(FakeRelay.last.closed)
+        self.assertIs(FakeRelay.last.playing_at_close, False)
+
+    def test_back_out_of_fullscreen_posts_the_stop_and_closes_the_relay_once_kodi_has_stopped(self):
+        self.conditions = FullscreenFor(3)
+        state = self.run_player(FakeClient(hls_decision()), [(1 + index * 0.25, None) for index in range(20)],
+                                start=0)
+        self.assertTrue(any("left_fullscreen_stop" in line for line in state.logs))
+        self.assertEqual(state.builtins.count("PlayerControl(Stop)"), 1)
+        self.assertIs(FakeRelay.last.playing_at_close, False)
+
+    def test_a_stop_kodi_never_reports_is_waited_on_for_a_bounded_time(self):
+        self.kodi_ignores_stop = True
+        self.fake_extras = ScriptedExtras([{"stop": "sleep"}])
+        state = self.run_player(FakeClient(hls_decision()), [(1, None), (2, None)], start=0)
+        self.assertEqual(state.builtins.count("PlayerControl(Stop)"), 1)
+        self.assertTrue(FakeRelay.last.closed)
+        self.assertIs(FakeRelay.last.playing_at_close, True)
+        self.assertLessEqual(state.now, STOP_SETTLE_SECONDS + 5)
 
     def test_transcode_plays_natively_without_selecting_audio_streams(self):
         self.audio_streams = ["aac stereo"]
