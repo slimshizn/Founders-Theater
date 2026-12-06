@@ -40,7 +40,7 @@
       </assets>
     </extension>
   </addon>
-  <addon id="script.founderstheater" name="Founders Theater" version="1.1.3" provider-name="slimshizn">
+  <addon id="script.founderstheater" name="Founders Theater" version="1.1.4" provider-name="slimshizn">
     <requires>
       <import addon="xbmc.python" version="3.0.1" />
       <import addon="xbmc.gui" version="5.17.0" />
@@ -55,9 +55,8 @@
       <disclaimer lang="en_GB">Founders Theater is not made or endorsed by the Silo project. Select HDR and Dolby Vision settings that your device and display support.</disclaimer>
       <license>AGPL-3.0-or-later</license>
       <platform>all</platform>
-      <news>v1.1.3 (2026-12-04)
-- Kodi no longer freezes, and Founders Theater no longer closes, when playback stops or Up Next moves to the next episode while your Silo server streams the video itself (GitHub issue #2).
-- Founders Theater no longer reports itself to your server as a private alpha.</news>
+      <news>v1.1.4 (2026-12-06)
+- The details page shows the same format badges as the Home card, such as Dolby Vision and DTS-HD (GitHub issue #3).</news>
       <assets>
         <icon>resources/icon.png</icon>
       </assets>
