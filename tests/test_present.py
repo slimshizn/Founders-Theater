@@ -58,6 +58,50 @@ class HeroTests(unittest.TestCase):
         version = {"resolution": "2160p", "hdr": True, "codec_audio": "truehd"}
         self.assertEqual(present.badges({}, version), ["4K", "HDR", "TRUEHD"])
 
+    def test_version_badges_match_the_home_card_for_the_same_file(self):
+        # Issue #3: Home showed 4K · Dolby Vision · DTS-HD, details 4K · HDR · DTS.
+        item = {"overlay_summary": {"resolution": "2160p", "hdr": "DV HDR10", "audio": "DTS-HD"}}
+        version = {"resolution": "2160p", "hdr": True, "codec_audio": "dts",
+                   "video_tracks": [{"codec": "hevc", "video_range_type": "DOVIWithHDR10",
+                                     "dolby_vision": "Profile 8", "dv_profile": 8}],
+                   "audio_tracks": [{"codec": "dts", "profile": "DTS-HD MA", "title": "DTS-HD MA 5.1", "default": True},
+                                    {"codec": "flac", "title": "FLAC 2.0", "default": False}]}
+        self.assertEqual(present.badges(item, version), present.badges(item))
+        self.assertEqual(present.badges(item, version), ["4K", "DOLBY VISION", "DTS-HD"])
+
+    def test_version_dolby_vision_is_read_from_any_of_its_track_fields(self):
+        for track in ({"dolby_vision": "Profile 5"}, {"dv_profile": 7}, {"video_range_type": "DOVI"}):
+            with self.subTest(track=track):
+                version = {"resolution": "2160p", "hdr": False, "video_tracks": [track]}
+                self.assertEqual(present.badges({}, version), ["4K", "DOLBY VISION"])
+
+    def test_version_hdr_is_read_from_its_tracks_when_the_file_flag_is_off(self):
+        for track in ({"video_range_type": "HDR10"}, {"video_range_type": "HDR10Plus"}, {"hdr10_plus": True},
+                      {"video_range_type": "HLG"}, {"color_transfer": "smpte2084"}, {"color_transfer": "arib-std-b67"}):
+            with self.subTest(track=track):
+                version = {"resolution": "2160p", "hdr": False, "video_tracks": [track]}
+                self.assertEqual(present.badges({}, version), ["4K", "HDR"])
+        sdr = {"resolution": "1080p", "hdr": False, "video_tracks": [{"video_range_type": "SDR", "color_transfer": "bt709"}]}
+        self.assertEqual(present.badges({}, sdr), ["FHD"])
+
+    def test_version_audio_names_the_default_track_like_the_server(self):
+        def version(*tracks, codec="dts"):
+            return {"resolution": "1080p", "codec_audio": codec, "audio_tracks": list(tracks)}
+        atmos = {"codec": "truehd", "profile": "Dolby TrueHD + Dolby Atmos", "title": "TrueHD 7.1", "default": True}
+        self.assertEqual(present.badges({}, version(atmos, codec="truehd")), ["FHD", "ATMOS"])
+        dtsx = {"codec": "dts", "embedded_title": "DTS:X 7.1", "default": True}
+        self.assertEqual(present.badges({}, version(dtsx)), ["FHD", "DTS-HD"])
+        # The default track wins over a better track that is not the default.
+        plain = {"codec": "dts", "title": "DTS 5.1", "default": True}
+        lossless = {"codec": "truehd", "title": "TrueHD 7.1", "default": False}
+        self.assertEqual(present.badges({}, version(plain, lossless)), ["FHD", "DTS"])
+        # With no default track, the first track that names a format is used.
+        self.assertEqual(present.badges({}, version({"codec": "eac3", "default": False}, codec="eac3")), ["FHD", "EAC3"])
+
+    def test_version_audio_falls_back_to_the_file_codec(self):
+        self.assertEqual(present.badges({}, {"resolution": "720p", "codec_audio": "ac3"}), ["HD", "AC3"])
+        self.assertEqual(present.badges({}, {"resolution": "720p", "codec_audio": "opus"}), ["HD", "OPUS"])
+
     def test_resolution_badges_tell_each_tier_apart(self):
         # Silo labels files 480p, 720p, 1080p, 2160p or 4320p.
         for value, badge in (("4320p", "8K"), ("2160p", "4K"), ("4K", "4K"), ("uhd", "4K"), ("1080p", "FHD"),

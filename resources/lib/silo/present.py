@@ -171,13 +171,71 @@ def hdr_badge(value):
     return "HDR"
 
 
+def _tracks(version, key):
+    return [track for track in version.get(key) or [] if isinstance(track, dict)]
+
+
+def version_hdr(version):
+    """One file's dynamic range as the server's overlay summary words it: "DV", "HDR" or "".
+
+    Follows normalizeHDR in Silo's internal/overlays/summary.go, so a version's
+    badge matches the Home card for the same file.
+    """
+    tracks = _tracks(version, "video_tracks")
+    for track in tracks:
+        if (_text(track.get("dolby_vision")) or (_int(track.get("dv_profile")) or 0) > 0
+                or _text(track.get("video_range_type")).startswith("DOVI")):
+            return "DV"
+    for track in tracks:
+        kind = _text(track.get("video_range_type"))
+        transfer = _text(track.get("color_transfer")).lower()
+        if (track.get("hdr10_plus") is True or "HDR10Plus" in kind or kind in ("HDR10", "HLG")
+                or kind.endswith(("WithHDR10", "WithHLG")) or "smpte2084" in transfer or "arib-std-b67" in transfer):
+            return "HDR"
+    return "HDR" if version.get("hdr") else ""
+
+
+# Checked in this order against each candidate, as the server's normalizeAudioCandidates does.
+AUDIO_LABELS = (("atmos", "Atmos"), ("truehd", "TrueHD"), ("dts-hd", "DTS-HD"), ("dts:x", "DTS-HD"),
+                ("dtsx", "DTS-HD"), ("dts", "DTS"), ("eac3", "EAC3"), ("e-ac-3", "EAC3"), ("dd+", "EAC3"),
+                ("ac3", "AC3"), ("ac-3", "AC3"), ("aac", "AAC"), ("flac", "FLAC"))
+
+
+def _audio_label(candidates):
+    for candidate in candidates:
+        lower = _text(candidate).lower()
+        for needle, label in AUDIO_LABELS if lower else ():
+            if needle in lower:
+                return label
+    return ""
+
+
+def version_audio(version):
+    """One file's audio as the server's overlay summary words it, from its default track first.
+
+    Follows normalizeAudio in Silo's internal/overlays/summary.go: an Atmos
+    profile, then each track's title, embedded title and codec. A codec the
+    server has no word for keeps its own name.
+    """
+    defaults, every = [], []
+    for track in _tracks(version, "audio_tracks"):
+        profile = _text(track.get("profile"))
+        candidates = [profile if "atmos" in profile.lower() else "", track.get("title"),
+                      track.get("embedded_title"), track.get("codec")]
+        if track.get("default"):
+            defaults += candidates
+        every += candidates
+    codec = version.get("codec_audio")
+    label = _audio_label(defaults + [codec]) if defaults else ""
+    return label or _audio_label(every) or _audio_label([codec]) or _text(codec)
+
+
 def badges(item, version=None):
     """Quality and rating badges, in the order Android shows them."""
     summary = item.get("overlay_summary") if isinstance(item.get("overlay_summary"), dict) else {}
     if version:
-        summary = {"resolution": version.get("resolution"),
-                   "hdr": version.get("hdr_format") or ("HDR" if version.get("hdr") else ""),
-                   "audio": version.get("codec_audio")}
+        summary = {"resolution": version.get("resolution"), "hdr": version_hdr(version),
+                   "audio": version_audio(version)}
     result = [resolution_badge(summary.get("resolution")), hdr_badge(summary.get("hdr"))]
     audio = _text(summary.get("audio")).upper()
     if audio:
